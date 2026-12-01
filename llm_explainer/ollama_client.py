@@ -15,6 +15,27 @@ from llm_explainer.prompt_builder import split_generation_prompt
 
 logger = logging.getLogger(__name__)
 GENERATION_OUTPUT_TOKENS = 4096
+# Some Ollama model parsers (e.g., muse-glimmer's `glimmer` parser) leave end-of-turn tokens in message.content.
+_TRAILING_STOP_TOKEN_RE = re.compile(r"^(?:\s*(?:<\|[^|>]+\|>|</s>))*\s*$")
+
+
+def _parse_strict_v3_response(raw_response: str, item_id: str, item_title: str) -> Dict[str, str]:
+    """Parse strict v3 JSON, allowing leaked model end-of-turn tokens like '<|eot|>' after '}'."""
+    stripped = raw_response.lstrip()
+    parsed, end = json.JSONDecoder().raw_decode(stripped)
+    trailing = stripped[end:]
+    if trailing and not _TRAILING_STOP_TOKEN_RE.fullmatch(trailing):
+        raise json.JSONDecodeError("Extra data", stripped, end)
+    if (
+        not isinstance(parsed, dict)
+        or set(parsed) != {"item_id", "item_title", "explanation"}
+        or any(not isinstance(value, str) for value in parsed.values())
+        or not parsed["explanation"].strip()
+        or parsed["item_id"] != item_id
+        or parsed["item_title"] != item_title
+    ):
+        raise ValueError("V3 response does not match the requested item/explanation schema")
+    return parsed
 
 
 def generation_messages(prompt):
@@ -164,13 +185,7 @@ class OllamaClient:
             try:
                 raw_response = self._call_ollama_api(prompt, expected_item=expected_item)
                 if strict:
-                    parsed = json.loads(raw_response)
-                    if (not isinstance(parsed, dict) or set(parsed) != {"item_id", "item_title", "explanation"}
-                            or any(not isinstance(value, str) for value in parsed.values())
-                            or not parsed["explanation"].strip()
-                            or parsed["item_id"] != item_id or parsed["item_title"] != item_title):
-                        raise ValueError("V3 response does not match the requested item/explanation schema")
-                    return parsed
+                    return _parse_strict_v3_response(raw_response, item_id, item_title)
                 explanations = self._parse_json_response(raw_response, expected_item=expected_item)
                 if explanations:
                     return explanations[0]
