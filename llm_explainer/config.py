@@ -123,7 +123,14 @@ DEFAULT_SETTINGS = {
 }
 
 # Pipeline and standalone entry points use these same defaults.
-GENERATOR_MODELS = (DEFAULT_SETTINGS["model_name"], "llama3.1:8b", "gemma4:12b")
+GENERATOR_MODELS = (
+    DEFAULT_SETTINGS["model_name"],
+    "llama3.1:8b",
+    "gemma4:12b",
+    "qwen3.8:27b",
+    "mistral-nemo:12b",
+    "muse-glimmer:30b",
+)
 JUDGE_DEFAULTS = {
     "model": "qwen3.8:27b",
     "num_users": DEFAULT_SETTINGS["num_users"],

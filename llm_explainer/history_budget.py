@@ -18,11 +18,17 @@ TOKENIZERS = {
     "qwen3.5:9b": ("Qwen/Qwen3.5-9B", "c202236235762e1c871ad0ccb60c8ee5ba337b9a"),
     "llama3.1:8b": ("Xenova/Meta-Llama-3.1-Tokenizer", "d49ea33e96b3fcf8738bb79ff9d85da81742fa82"),
     "gemma4:12b": ("google/gemma-4-12B-it", "43c9d014b231474fa7212dbb48a762566c2b255d"),
+    "qwen3.8:27b": ("Qwen/Qwen3.8-27B", "37561816e66b5b9153b1b64c10968c18c1e6f4a0"),
+    "mistral-nemo:12b": ("mistralai/Mistral-Nemo-Instruct-2407", "04d8a90549d23fc6bd7f642064003592df51e9b3"),
+    "muse-glimmer:30b": ("meta-models/Muse-Glimmer-30B", "1297fd7dfeac4598948a5d15886968435c81c2b7"),
 }
 CHAT_SAFETY_TOKENS = 256
 
 
 def budget_settings(prompt_version="v3", num_ctx=None, domain_pair=None):
+    missing_tokenizers = [model for model in GENERATOR_MODELS if model not in TOKENIZERS]
+    if missing_tokenizers:
+        raise ValueError(f"Missing history-budget tokenizer configuration for: {', '.join(missing_tokenizers)}")
     num_ctx = DEFAULT_SETTINGS["num_ctx"] if num_ctx is None else num_ctx
     input_budget = num_ctx - GENERATION_OUTPUT_TOKENS - CHAT_SAFETY_TOKENS
     if input_budget < 1:

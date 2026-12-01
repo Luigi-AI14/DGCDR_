@@ -47,7 +47,7 @@ def add_arguments(parser, output_root):
     parser.add_argument('--prompting', choices=('few-shot', 'zero-shot', 'all'), default='few-shot',
                         help='Explanation generation mode (default: few-shot).')
     parser.add_argument('--models', '--llms', nargs='+', metavar='MODEL',
-                        help='Generator model IDs or prefixes, e.g. gemma llama qwen (default: all).')
+                        help='Generator model IDs or prefixes, e.g. gemma llama qwen3.5 qwen3.8 mistral muse (default: all).')
     parser.add_argument('--seeds', nargs='+', type=int, metavar='SEED',
                         help='Sampling seeds to include (default: all available).')
     parser.add_argument('--holm', action='store_true',

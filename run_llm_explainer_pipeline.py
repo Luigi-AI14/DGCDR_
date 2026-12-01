@@ -4,12 +4,16 @@ Orchestration pipeline script for DGCDR LLM Explanations and LLM-as-a-Judge Eval
 
 This script executes a two-phase pipeline across multiple models for a specified domain pair:
   Phase 1 (Generation & Validation):
-    Runs `run_llm_explanations.py` for each of the 3 explanation generator models:
+    Runs `run_llm_explanations.py` for each configured explanation generator model:
       - qwen3.5:9b
       - llama3.1:8b
       - gemma4:12b
+      - qwen3.8:27b
+      - mistral-nemo:12b
+      - muse-glimmer:30b
     with mandatory flags:
       --num_users 200 --no_cache_llm --no_cache_sbert --sbert_model BAAI/bge-large-en-v1.5
+    (Gracefully skips any generator model not yet installed locally on Ollama).
   
   Phase 2 (LLM-as-a-Judge Evaluation):
     Runs `llm_explainer/judge/run_llm_judge.py` for each generated JSON report
@@ -62,9 +66,36 @@ DEFAULT_SBERT_MODEL = DEFAULT_SETTINGS["sbert_model"]
 DEFAULT_OLLAMA_URL = DEFAULT_SETTINGS["ollama_url"]
 
 
+def resolve_selected_models(requested: Optional[List[str]]) -> List[str]:
+    """Resolve optional --models names/prefixes against GENERATOR_MODELS, preserving order."""
+    if not requested:
+        return list(GENERATOR_MODELS)
+    selected = []
+    for token in requested:
+        folded = token.casefold()
+        exact = [m for m in GENERATOR_MODELS if m.casefold() == folded]
+        matches = exact or [m for m in GENERATOR_MODELS if m.casefold().startswith(folded)]
+        if not matches:
+            raise ValueError(
+                f"Unknown generator model or prefix '{token}'. "
+                f"Available: {', '.join(GENERATOR_MODELS)}"
+            )
+        for m in matches:
+            if m not in selected:
+                selected.append(m)
+    return selected
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Run two-phase DGCDR explanation generation and G-Eval judge pipeline."
+    )
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        default=None,
+        metavar="MODEL",
+        help=f"Generator models or prefixes to run (default: all: {', '.join(DEFAULT_GENERATOR_MODELS)}).",
     )
     parser.add_argument(
         "--domain_pair",
@@ -138,6 +169,10 @@ def parse_args():
     args = normalize_generation_arguments(parser.parse_args())
     if args.num_users < 1:
         parser.error("--num_users must be positive")
+    try:
+        args.models = resolve_selected_models(args.models)
+    except ValueError as exc:
+        parser.error(str(exc))
     try:
         budget_settings(args.prompt_version, args.num_ctx, args.domain_pair)
     except ValueError as exc:
@@ -294,6 +329,7 @@ def extract_judge_outputs_from_logs(logs: List[str]) -> Tuple[Optional[str], Opt
 
 def run_seed(args):
     """Execute both phases for one frozen sampling cohort."""
+    selected_models = getattr(args, "models", None) or DEFAULT_GENERATOR_MODELS
     prompt_metadata = generation_prompt_metadata(args.prompt_version, args.generation_mode, args.domain_pair)
     start_time = datetime.datetime.now()
 
@@ -301,7 +337,7 @@ def run_seed(args):
     print("      DGCDR COMPLETE EXPLAINER & LLM JUDGE PIPELINE")
     print("=" * 90)
     print(f"Domain Pair:         {args.domain_pair}")
-    print(f"Generator Models:    {', '.join(DEFAULT_GENERATOR_MODELS)} ({len(DEFAULT_GENERATOR_MODELS)} models)")
+    print(f"Generator Models:    {', '.join(selected_models)} ({len(selected_models)} models)")
     print(f"Generation Prompt:   {args.prompt_version}")
     print(f"Generation Mode:     {args.generation_mode}")
     print(f"Save Prompts:        {args.save_prompts}")
@@ -326,7 +362,7 @@ def run_seed(args):
 
     # Track results across runs
     run_records: Dict[str, Dict[str, Any]] = {}
-    for m in DEFAULT_GENERATOR_MODELS:
+    for m in selected_models:
         run_records[m] = {
             "model": m,
             "generation_mode": args.generation_mode,
@@ -346,12 +382,12 @@ def run_seed(args):
     # =========================================================================
     if not args.skip_generation:
         print("\n" + "#" * 90)
-        print("  >>> AVVIO FASE 1: GENERAZIONE SPIEGAZIONI & VALIDAZIONE (3 LLM)")
+        print(f"  >>> AVVIO FASE 1: GENERAZIONE SPIEGAZIONI & VALIDAZIONE ({len(selected_models)} LLM)")
         print("#" * 90 + "\n")
 
-        for idx, gen_model in enumerate(DEFAULT_GENERATOR_MODELS, 1):
+        for idx, gen_model in enumerate(selected_models, 1):
             print("\n" + "-" * 85)
-            print(f"  [Fase 1 - Modello {idx}/{len(DEFAULT_GENERATOR_MODELS)}] Generatore: {gen_model}")
+            print(f"  [Fase 1 - Modello {idx}/{len(selected_models)}] Generatore: {gen_model}")
             print("-" * 85)
 
             cmd = [
@@ -392,13 +428,24 @@ def run_seed(args):
                 run_records[gen_model]["gen_json_file"] = saved_json
                 print(f"\n[OK] Generazione completata con successo per {gen_model}!")
                 print(f"     File salvato: {saved_json}")
+            elif retcode == 3:
+                run_records[gen_model]["gen_status"] = "Skipped (Model missing)"
+                run_records[gen_model]["error"] = f"Model '{gen_model}' not installed locally in Ollama"
+                print(
+                    f"\n[SKIP] Modello '{gen_model}' non installato localmente su Ollama; "
+                    "verrà saltato senza interrompere la pipeline."
+                )
+            elif retcode == 2:
+                run_records[gen_model]["gen_status"] = "Failed (Ollama offline)"
+                run_records[gen_model]["error"] = f"Ollama server unreachable at {args.ollama_url}"
+                print(f"\n[ERRORE] Server Ollama non raggiungibile su {args.ollama_url} per {gen_model}.")
             else:
                 run_records[gen_model]["gen_status"] = f"Failed (exit code {retcode})"
                 run_records[gen_model]["error"] = f"Generation exit code {retcode}"
                 print(f"\n[ERRORE] Generazione fallita per {gen_model} con codice di uscita {retcode}.")
     else:
         print("\n>>> FASE 1 SALTATA (--skip_generation). Ricerca dei risultati esistenti...")
-        for gen_model in DEFAULT_GENERATOR_MODELS:
+        for gen_model in selected_models:
             latest_file = find_latest_results_file(args.domain_pair, gen_model, prompt_version=args.prompt_version, no_few_shot=args.no_few_shot,
                 split_seed=DEFAULT_SPLIT_SEED, sampling_seed=args.seed, num_users=args.num_users)
             if latest_file:
@@ -417,12 +464,12 @@ def run_seed(args):
         print(f"  >>> AVVIO FASE 2: VALUTAZIONE LLM-AS-A-JUDGE (Judge: {args.judge_model})")
         print("#" * 90 + "\n")
 
-        for idx, gen_model in enumerate(DEFAULT_GENERATOR_MODELS, 1):
+        for idx, gen_model in enumerate(selected_models, 1):
             rec = run_records[gen_model]
             target_json = rec.get("gen_json_file")
 
             print("\n" + "-" * 85)
-            print(f"  [Fase 2 - Modello {idx}/{len(DEFAULT_GENERATOR_MODELS)}] Valutazione spiegazioni di: {gen_model}")
+            print(f"  [Fase 2 - Modello {idx}/{len(selected_models)}] Valutazione spiegazioni di: {gen_model}")
             print(f"  Target File: {target_json}")
             print("-" * 85)
 
@@ -494,7 +541,7 @@ def run_seed(args):
                 print(f"\n[ECCEZIONE] Errore durante l'invocazione del Judge per {gen_model}: {e}")
     else:
         print("\n>>> FASE 2 SALTATA (--skip_judge).")
-        for gen_model in DEFAULT_GENERATOR_MODELS:
+        for gen_model in selected_models:
             run_records[gen_model]["judge_status"] = "Skipped (--skip_judge)"
 
     # =========================================================================
@@ -516,23 +563,24 @@ def run_seed(args):
     print(f"Judge Prompt:             {resolve_judge_prompt(args)[1]}")
     print(f"Modello SBERT:            {args.sbert_model}")
     print(f"Durata Totale Pipeline:   {str(duration).split('.')[0]}")
-    print("-" * 115)
+    print("-" * 125)
+    judge_col = f"Fase 2 (Judge: {args.judge_model})"
     print(
-        f"{'Modello Generatore':<18} | {'Fase 1 (Generazione)':<20} | {'Fase 2 (Judge 27b)':<22} | "
+        f"{'Modello Generatore':<20} | {'Fase 1 (Generazione)':<24} | {judge_col:<28} | "
         f"{'Score':<8} | {'Weighted':<8}"
     )
-    print("-" * 115)
-    for gen_model in DEFAULT_GENERATOR_MODELS:
+    print("-" * 125)
+    for gen_model in selected_models:
         rec = run_records[gen_model]
         score_str = f"{rec['judge_score']:.3f}" if rec['judge_score'] is not None else "-"
         weight_str = f"{rec['judge_weighted']:.3f}" if rec['judge_weighted'] is not None else "-"
         print(
-            f"{gen_model:<18} | {rec['gen_status']:<20} | {rec['judge_status']:<22} | "
+            f"{gen_model:<20} | {rec['gen_status']:<24} | {rec['judge_status']:<28} | "
             f"{score_str:<8} | {weight_str:<8}"
         )
-    print("-" * 115)
+    print("-" * 125)
     print("Dettaglio File Generati:")
-    for gen_model in DEFAULT_GENERATOR_MODELS:
+    for gen_model in selected_models:
         rec = run_records[gen_model]
         print(f"  [{gen_model}]")
         print(f"    • Spiegazioni JSON: {rec['gen_json_file'] or 'N/A'}")
@@ -552,9 +600,9 @@ def main():
         records.extend(run_seed(seed_args))
     if args.all_seeds:
         print("\nALL SAMPLING SEEDS — RecBole split seed: 42")
-        print(f"{'Seed':<6} | {'Generator':<18} | {'Generation':<28} | Judge")
+        print(f"{'Seed':<6} | {'Generator':<20} | {'Generation':<28} | Judge")
         for rec in records:
-            print(f"{rec['sampling_seed']:<6} | {rec['model']:<18} | "
+            print(f"{rec['sampling_seed']:<6} | {rec['model']:<20} | "
                   f"{rec['gen_status']:<28} | {rec['judge_status']}")
     return records
 

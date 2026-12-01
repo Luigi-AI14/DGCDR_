@@ -1,5 +1,5 @@
 """
-Ollama client for local LLM inference with Qwen 3.5 9B / Llama 3.1 8B.
+Ollama client for local LLM inference across configured generator models.
 Uses standard urllib for zero-dependency HTTP communication.
 Enforces JSON format mode, handles single-item and batched explanations, and includes retry logic.
 """
@@ -49,15 +49,36 @@ class OllamaClient:
         self.num_ctx = num_ctx
         self.think = think
 
-    def check_health(self) -> bool:
-        """Check if Ollama server is running and accessible."""
+    def list_available_models(self) -> Optional[List[str]]:
+        """Return installed Ollama model names from /api/tags, or None if unreachable."""
         try:
             req = urllib.request.Request(f"{self.base_url}/api/tags", method="GET")
             with urllib.request.urlopen(req, timeout=5) as response:
-                return response.status == 200
+                if response.status != 200:
+                    return None
+                data = json.loads(response.read().decode("utf-8"))
+                return [
+                    name
+                    for m in data.get("models", [])
+                    for name in (m.get("name") or m.get("model"),)
+                    if name
+                ]
         except Exception as e:
-            logger.warning(f"Ollama health check failed: {e}")
-            return False
+            logger.warning(f"Ollama model check failed: {e}")
+            return None
+
+    def is_model_available(self, model: Optional[str] = None) -> Optional[bool]:
+        """Check if target model is installed in Ollama. Returns None if Ollama is unreachable."""
+        available = self.list_available_models()
+        if available is None:
+            return None
+        target = model or self.model
+        candidates = {target} if ":" in target else {target, f"{target}:latest"}
+        return any(name in candidates for name in available)
+
+    def check_health(self) -> bool:
+        """Check if Ollama server is running and accessible."""
+        return self.list_available_models() is not None
 
     def _call_ollama_api(self, prompt: str, expected_item: Optional[Dict[str, str]] = None) -> str:
         """Internal helper to send a prompt to Ollama /api/chat and return raw text."""

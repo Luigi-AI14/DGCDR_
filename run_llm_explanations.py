@@ -6,7 +6,7 @@ Pipeline steps:
 2. Extract user history (100% source, 80% target) enriched with item titles, review titles and texts.
 3. Extract target held-out items (remaining 20% target test set).
 4. Compose a personalized English prompt per user/item using v3 (or legacy v2), and optionally save it.
-5. Generate explanations using Qwen 3.5 9B via Ollama.
+5. Generate explanations using the selected Ollama LLM.
 6. Compute syntactic metrics (BLEU, ROUGE-1, ROUGE-2, ROUGE-L) comparing explanation vs actual user review.
 7. Compute user-level and global average metrics.
 8. Export structured JSON result file.
@@ -319,12 +319,20 @@ def main():
         think=False,
     )
     if not args.dry_run:
-        logger.info(f"Checking Ollama server connectivity at {args.ollama_url}...")
-        if not ollama_client.check_health():
-            logger.warning(
+        logger.info(f"Checking Ollama server connectivity and model '{args.model}' at {args.ollama_url}...")
+        available = ollama_client.is_model_available(args.model)
+        if available is None:
+            logger.error(
                 f"Could not connect to Ollama at {args.ollama_url}. "
                 "Ensure Ollama is running ('ollama serve')."
             )
+            sys.exit(2)
+        if not available:
+            logger.error(
+                f"Model '{args.model}' is not installed locally in Ollama at {args.ollama_url}. "
+                f"Pull it first with: ollama pull {args.model}"
+            )
+            sys.exit(3)
 
     # 2. Initialize Quintile stratification manager (Scenario A)
     logger.info(f"Initializing QuintileManager for {args.domain_pair} (min_words={args.min_review_words})...")

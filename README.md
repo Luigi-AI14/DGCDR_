@@ -27,8 +27,11 @@ and judge inference. `--seed` selects the user cohort; it does not change the sp
 # One sampling cohort (default seed: 11; default users per cohort: 200)
 python run_llm_explainer_pipeline.py --seed 33
 
-# All five cohorts: 11, 22, 33, 44, 55, with all three generators and the judge
+# All five cohorts: 11, 22, 33, 44, 55, with all configured generators and the judge
 python run_llm_explainer_pipeline.py --all_seeds
+
+# Run only a subset of configured generator models (exact names or prefixes)
+python run_llm_explainer_pipeline.py --models qwen3.8:27b mistral-nemo:12b muse-glimmer:30b --seed 11
 
 # Judge existing reports for all five cohorts
 python run_llm_explainer_pipeline.py --all_seeds --skip_generation
@@ -92,17 +95,29 @@ or filtering rules, archive the existing manifest before rerunning. Its settings
 and checksum are validated before reuse.
 
 Before freezing cohorts, each seed samples its initial users and checks their
-complete generation prompts with the Qwen, Llama, and Gemma tokenizers. Users
+complete generation prompts with the configured generator tokenizers (`qwen3.5:9b`,
+`llama3.1:8b`, `gemma4:12b`, `qwen3.8:27b`, `mistral-nemo:12b`, `muse-glimmer:30b`). Users
 whose prompts exceed the input budget are discarded and replaced by additional
 draws from the same seeded random generator, without resetting it. Accepted
 users keep their full histories: no review is shortened. Rejected users are not
 drawn again, and the five final cohorts remain disjoint. If too few users fit,
 preparation fails without saving a partial manifest.
 
+If an existing `users<num_users>.json` manifest was created with a subset of the
+current `GENERATOR_MODELS` (with identical non-tokenizer settings and matching
+prior tokenizers), `validate_manifest` automatically checks the newly added
+tokenizers against all frozen users and reuses the existing cohorts unchanged
+if every user fits within the input budget.
+
+If a generator model in `GENERATOR_MODELS` is not yet installed locally in Ollama,
+`run_llm_explanations.py` exits early without creating a partial/empty report, and
+`run_llm_explainer_pipeline.py` records it as `Skipped (Model missing)` and
+continues with the remaining models.
+
 The default context is 32,768 tokens. The check reserves 4,096 output tokens and
 256 tokens for chat formatting and safety, leaving **28,416 message-content
-tokens**. It checks every candidate title and both generation modes so all three
-models and zero-shot/few-shot runs share the same final users. The candidate's
+tokens**. It checks every candidate title and both generation modes so all configured
+generator models and zero-shot/few-shot runs share the same final users. The candidate's
 held-out review is not used in this check. `--num_ctx` controls generation context
 in both the pipeline and standalone validator; `--judge_num_ctx` remains separate.
 

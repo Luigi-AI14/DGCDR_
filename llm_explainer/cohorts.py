@@ -111,8 +111,37 @@ def make_manifest(users, settings, split_fingerprints, budget=None):
     return manifest
 
 
+def _extra_tokenizers_if_compatible(old_settings, new_settings):
+    """Return newly added tokenizer configs when all other settings and prior tokenizers match."""
+    if not isinstance(old_settings, dict) or not isinstance(new_settings, dict):
+        return None
+    if old_settings.keys() != new_settings.keys():
+        return None
+    for key in old_settings:
+        if key != "prompt_budget" and old_settings[key] != new_settings[key]:
+            return None
+    old_budget = old_settings.get("prompt_budget")
+    new_budget = new_settings.get("prompt_budget")
+    if not isinstance(old_budget, dict) or not isinstance(new_budget, dict):
+        return None
+    if old_budget.keys() != new_budget.keys():
+        return None
+    for key in old_budget:
+        if key != "tokenizers" and old_budget[key] != new_budget[key]:
+            return None
+    old_toks = old_budget.get("tokenizers")
+    new_toks = new_budget.get("tokenizers")
+    if not isinstance(old_toks, dict) or not isinstance(new_toks, dict):
+        return None
+    for model, spec in old_toks.items():
+        if model not in new_toks or new_toks[model] != spec:
+            return None
+    extra = {model: spec for model, spec in new_toks.items() if model not in old_toks}
+    return extra or None
+
+
 def validate_manifest(manifest, settings):
-    if manifest.get("schema_version") != 2 or manifest.get("settings") != settings:
+    if manifest.get("schema_version") != 2:
         raise ValueError("Cohort manifest settings differ or it predates token-budget filtering. "
                          "Archive the old manifest or use a new --cohort_manifest path.")
     if manifest.get("sha256") != digest({k: v for k, v in manifest.items() if k != "sha256"}):
@@ -130,6 +159,36 @@ def validate_manifest(manifest, settings):
         accepted = [result["user_id"] for result in audit["checks"] if result["eligible"]]
         if sorted(accepted) != sorted(ids) or audit["final_user_ids"] != sorted(ids):
             raise ValueError("Cohort selection audit differs from the frozen users")
+
+    if manifest.get("settings") != settings:
+        extra_tokenizers = _extra_tokenizers_if_compatible(manifest.get("settings"), settings)
+        if not extra_tokenizers:
+            raise ValueError("Cohort manifest settings differ or it predates token-budget filtering. "
+                             "Archive the old manifest or use a new --cohort_manifest path.")
+        from llm_explainer.history_budget import HistoryBudget
+        extra_budget = HistoryBudget({**settings["prompt_budget"], "tokenizers": extra_tokenizers})
+        incompatible = []
+        for cohort in cohorts:
+            for user in cohort["users"]:
+                result = extra_budget.check_user(user)
+                if not result["eligible"]:
+                    over_models = [
+                        f"{m} ({info['input_tokens']}>{settings['prompt_budget']['input_budget']})"
+                        for m, info in result["max_input_tokens_by_model"].items()
+                        if info["input_tokens"] > settings["prompt_budget"]["input_budget"]
+                    ]
+                    incompatible.append(f"seed{cohort['seed']}:{user['user_id']}[{', '.join(over_models)}]")
+        if incompatible:
+            raise ValueError(
+                "Existing cohort manifest contains users exceeding the input budget for newly added models: "
+                + "; ".join(incompatible[:5])
+                + ("..." if len(incompatible) > 5 else "")
+                + ". Archive the old manifest or use a new --cohort_manifest path."
+            )
+        logger.info(
+            "Existing cohort manifest is compatible with newly added models (%s); reusing frozen cohorts.",
+            ", ".join(extra_tokenizers),
+        )
 
 
 def load_or_prepare_manifest(path, settings, extractor_factory=None):
