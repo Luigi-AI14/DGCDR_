@@ -105,9 +105,12 @@ preparation fails without saving a partial manifest.
 
 If an existing `users<num_users>.json` manifest was created with a subset of the
 current `GENERATOR_MODELS` (with identical non-tokenizer settings and matching
-prior tokenizers), `validate_manifest` automatically checks the newly added
-tokenizers against all frozen users and reuses the existing cohorts unchanged
-if every user fits within the input budget.
+prior tokenizers), `--allow_oversized_existing_cohorts` (enabled by default in
+both `run_llm_explainer_pipeline.py` and `run_llm_explanations.py`) reuses the
+existing frozen cohorts unchanged even if newly added models exceed the input
+budget for some users. Pass `--no_allow_oversized_existing_cohorts` to enforce
+the budget check on newly added models: if any frozen user exceeds the budget,
+the old manifest is archived under `archive/` and new cohorts are prepared.
 
 If a generator model in `GENERATOR_MODELS` is not yet installed locally in Ollama,
 `run_llm_explanations.py` exits early without creating a partial/empty report, and

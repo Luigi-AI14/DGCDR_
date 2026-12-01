@@ -5,6 +5,7 @@ pool. Generation demonstrations are synthetic, so audit-specific demonstration
 exclusions do not apply here.
 """
 
+import datetime
 import hashlib
 import json
 import logging
@@ -19,6 +20,34 @@ DEFAULT_SPLIT_SEED = 42
 DEFAULT_INFERENCE_SEED = 42
 COHORT_SEEDS = (11, 22, 33, 44, 55)
 logger = logging.getLogger(__name__)
+
+
+class IncompatibleCohortBudgetError(ValueError):
+    """Raised when an existing cohort manifest exceeds input budget for newly added models."""
+
+
+def add_cohort_budget_arguments(parser, default=True):
+    """Register CLI flags controlling reuse of existing manifests with oversized prompts for new models."""
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--allow_oversized_existing_cohorts",
+        dest="allow_oversized_existing_cohorts",
+        action="store_true",
+        help=(
+            "Reuse existing cohort manifests even if newly added models exceed the input token budget "
+            "for some frozen users (default)."
+        ),
+    )
+    group.add_argument(
+        "--no_allow_oversized_existing_cohorts",
+        dest="allow_oversized_existing_cohorts",
+        action="store_false",
+        help=(
+            "Require existing cohort manifests to fit newly added models within the input token budget; "
+            "archive an incompatible manifest and create new cohorts instead."
+        ),
+    )
+    parser.set_defaults(allow_oversized_existing_cohorts=default)
 
 
 def default_manifest_path(results_dir, domain_pair, num_users):
@@ -140,7 +169,7 @@ def _extra_tokenizers_if_compatible(old_settings, new_settings):
     return extra or None
 
 
-def validate_manifest(manifest, settings):
+def validate_manifest(manifest, settings, allow_oversized_existing=True):
     if manifest.get("schema_version") != 2:
         raise ValueError("Cohort manifest settings differ or it predates token-budget filtering. "
                          "Archive the old manifest or use a new --cohort_manifest path.")
@@ -165,6 +194,14 @@ def validate_manifest(manifest, settings):
         if not extra_tokenizers:
             raise ValueError("Cohort manifest settings differ or it predates token-budget filtering. "
                              "Archive the old manifest or use a new --cohort_manifest path.")
+        if allow_oversized_existing:
+            logger.warning(
+                "Existing cohort manifest was built with a subset of current models (newly added: %s); "
+                "reusing frozen cohorts without enforcing input budget for newly added models "
+                "(--allow_oversized_existing_cohorts).",
+                ", ".join(extra_tokenizers),
+            )
+            return
         from llm_explainer.history_budget import HistoryBudget
         extra_budget = HistoryBudget({**settings["prompt_budget"], "tokenizers": extra_tokenizers})
         incompatible = []
@@ -178,8 +215,12 @@ def validate_manifest(manifest, settings):
                         if info["input_tokens"] > settings["prompt_budget"]["input_budget"]
                     ]
                     incompatible.append(f"seed{cohort['seed']}:{user['user_id']}[{', '.join(over_models)}]")
+                    if len(incompatible) > 5:
+                        break
+            if len(incompatible) > 5:
+                break
         if incompatible:
-            raise ValueError(
+            raise IncompatibleCohortBudgetError(
                 "Existing cohort manifest contains users exceeding the input budget for newly added models: "
                 + "; ".join(incompatible[:5])
                 + ("..." if len(incompatible) > 5 else "")
@@ -191,14 +232,34 @@ def validate_manifest(manifest, settings):
         )
 
 
-def load_or_prepare_manifest(path, settings, extractor_factory=None):
+def _archive_manifest(path):
+    """Move an existing manifest to an archive subfolder without overwriting previous backups."""
+    archive_dir = path.parent / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    candidate = archive_dir / f"{path.stem}_{stamp}{path.suffix}"
+    index = 2
+    while candidate.exists():
+        candidate = archive_dir / f"{path.stem}_{stamp}_{index}{path.suffix}"
+        index += 1
+    os.replace(path, candidate)
+    return candidate
+
+
+def load_or_prepare_manifest(path, settings, extractor_factory=None, allow_oversized_existing=True):
     """Extract all eligible profiles once; later models read the frozen snapshot."""
     path = Path(path)
+    incompatible_reason = None
     if path.exists():
         with path.open(encoding="utf-8") as handle:
             manifest = json.load(handle)
-        validate_manifest(manifest, settings)
-        return manifest
+        try:
+            validate_manifest(manifest, settings, allow_oversized_existing=allow_oversized_existing)
+            return manifest
+        except IncompatibleCohortBudgetError as exc:
+            if allow_oversized_existing:
+                raise
+            incompatible_reason = str(exc)
     if extractor_factory is None:
         from llm_explainer.data_extractor import DataExtractor
         extractor_factory = DataExtractor
@@ -211,6 +272,14 @@ def load_or_prepare_manifest(path, settings, extractor_factory=None):
     users = extractor.get_users_for_validation(num_users=sys.maxsize)
     manifest = make_manifest(users, settings, extractor.split_fingerprints)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if incompatible_reason and path.exists():
+        archived = _archive_manifest(path)
+        logger.warning(
+            "%s Archived previous manifest to %s and saving new cohorts to %s.",
+            incompatible_reason,
+            archived,
+            path,
+        )
     # Readers must never observe a partially written snapshot.
     temporary = None
     try:

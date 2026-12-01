@@ -27,6 +27,7 @@ from llm_explainer.cohorts import (
     load_or_prepare_manifest, select_cohort,
     default_manifest_path,
     sample_with_replacements,
+    add_cohort_budget_arguments,
 )
 from llm_explainer.history_budget import HistoryBudget, budget_settings
 from llm_explainer.explanation_cache import ExplanationCache
@@ -94,6 +95,7 @@ def parse_args():
                          help="Custom frozen-cohort JSON; default: <output_dir>/cohorts/<domain_pair>/users<num_users>.json.")
     cohorts.add_argument("--independent_sampling", action="store_true",
                          help="Opt out of frozen cohorts and sample users independently; permits any sampling seed.")
+    add_cohort_budget_arguments(parser, DEFAULT_SETTINGS["allow_oversized_existing_cohorts"])
     parser.add_argument(
         "--rating_threshold",
         "-r",
@@ -303,6 +305,7 @@ def main():
     print(f"Save Prompts:        {args.save_prompts}")
     print(f"Prompts Directory:   {args.prompts_dir if args.save_prompts else 'Disabled'}")
     print(f"Output Directory:    {args.output_dir}")
+    print(f"Oversized Cohorts:   {'Allow existing' if args.allow_oversized_existing_cohorts else 'Recreate if exceeded'}")
     print("=" * 80)
 
     if args.save_prompts:
@@ -379,7 +382,11 @@ def main():
         settings = cohort_settings(args.domain_pair, args.num_users, args.split_seed,
                                    args.rating_threshold, args.min_review_words,
                                    args.prompt_version, args.num_ctx)
-        manifest = load_or_prepare_manifest(args.cohort_manifest, settings)
+        manifest = load_or_prepare_manifest(
+            args.cohort_manifest,
+            settings,
+            allow_oversized_existing=args.allow_oversized_existing_cohorts,
+        )
         users_data = select_cohort(manifest, args.seed)
         selection_audit = next(c["selection_audit"] for c in manifest["cohorts"] if c["seed"] == args.seed)
         tokenizer_metadata = manifest["tokenizer_metadata"]
@@ -889,6 +896,7 @@ def main():
         "split_fingerprints": split_fingerprints,
         "cohort_manifest": os.path.abspath(args.cohort_manifest) if args.cohort_manifest else None,
         "cohort_sha256": manifest["sha256"] if manifest else None,
+        "allow_oversized_existing_cohorts": args.allow_oversized_existing_cohorts if args.cohort_manifest else None,
         "prompt_budget": token_budget,
         "tokenizer_metadata": tokenizer_metadata,
         "selection_audit": selection_audit,

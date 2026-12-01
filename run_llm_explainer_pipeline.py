@@ -47,7 +47,10 @@ if REPO_ROOT not in sys.path:
 
 from llm_explainer.config import DOMAIN_CONFIGS, DEFAULT_SETTINGS, JUDGE_DEFAULTS, GENERATOR_MODELS
 from llm_explainer.result_paths import EXPLANATIONS_ROOT, generator_folder, judge_directory
-from llm_explainer.cohorts import COHORT_SEEDS, DEFAULT_SPLIT_SEED, DEFAULT_INFERENCE_SEED, default_manifest_path
+from llm_explainer.cohorts import (
+    COHORT_SEEDS, DEFAULT_SPLIT_SEED, DEFAULT_INFERENCE_SEED,
+    default_manifest_path, add_cohort_budget_arguments,
+)
 from llm_explainer.history_budget import budget_settings
 from llm_explainer.prompt_builder import (
     DEFAULT_PROMPT_VERSION, GENERATION_PROMPT_VERSIONS, add_generation_mode_arguments,
@@ -161,6 +164,12 @@ def parse_args():
     )
     add_generation_mode_arguments(parser, DEFAULT_SETTINGS["no_few_shot"])
     add_prompt_saving_arguments(parser, DEFAULT_SETTINGS["save_prompts"])
+    add_cohort_budget_arguments(parser, DEFAULT_SETTINGS["allow_oversized_existing_cohorts"])
+    parser.add_argument(
+        "--cohort_manifest",
+        default=None,
+        help="Optional custom frozen-cohort JSON path (default: results_explanations/cohorts/<domain_pair>/users<num_users>.json).",
+    )
     parser.add_argument(
         "--dry_run",
         action="store_true",
@@ -330,6 +339,12 @@ def extract_judge_outputs_from_logs(logs: List[str]) -> Tuple[Optional[str], Opt
 def run_seed(args):
     """Execute both phases for one frozen sampling cohort."""
     selected_models = getattr(args, "models", None) or DEFAULT_GENERATOR_MODELS
+    cohort_manifest_path = getattr(args, "cohort_manifest", None) or default_manifest_path(
+        os.path.join(REPO_ROOT, EXPLANATIONS_ROOT), args.domain_pair, args.num_users
+    )
+    allow_oversized_existing = getattr(
+        args, "allow_oversized_existing_cohorts", DEFAULT_SETTINGS["allow_oversized_existing_cohorts"]
+    )
     prompt_metadata = generation_prompt_metadata(args.prompt_version, args.generation_mode, args.domain_pair)
     start_time = datetime.datetime.now()
 
@@ -344,6 +359,8 @@ def run_seed(args):
     print(f"Generation Template: {prompt_metadata['template_file'] or 'legacy v2 builder'}")
     print(f"Template SHA-256:    {prompt_metadata['template_sha256'] or 'N/A'}")
     print(f"Number of Users:     {args.num_users}")
+    print(f"Cohort Manifest:     {cohort_manifest_path}")
+    print(f"Oversized Cohorts:   {'Allow existing' if allow_oversized_existing else 'Recreate if exceeded'}")
     print(f"RecBole Split Seed:  {DEFAULT_SPLIT_SEED}")
     print(f"Sampling Seed:       {args.seed}")
     print(f"Inference Seed:      {DEFAULT_INFERENCE_SEED}")
@@ -402,8 +419,8 @@ def run_seed(args):
                 "--split_seed", str(DEFAULT_SPLIT_SEED),
                 "--seed", str(args.seed),
                 "--inference_seed", str(DEFAULT_INFERENCE_SEED),
-                "--cohort_manifest", default_manifest_path(os.path.join(REPO_ROOT, EXPLANATIONS_ROOT),
-                    args.domain_pair, args.num_users),
+                "--cohort_manifest", cohort_manifest_path,
+                "--allow_oversized_existing_cohorts" if allow_oversized_existing else "--no_allow_oversized_existing_cohorts",
                 "--sbert_model", args.sbert_model,
                 "--ollama_url", args.ollama_url,
             ]
@@ -556,6 +573,8 @@ def run_seed(args):
     print(f"Coppia di Dominio:        {args.domain_pair}")
     print(f"Generation Prompt:       {args.prompt_version} / {args.generation_mode}")
     print(f"Save Generation Prompts: {args.save_prompts}")
+    print(f"Cohort Manifest:          {cohort_manifest_path}")
+    print(f"Oversized Existing Cohorts: {'Allowed (reused)' if allow_oversized_existing else 'Disallowed (recreate if exceeded)'}")
     print(f"Utenti Valutati per Run:  {args.num_users}")
     print(f"RecBole Split Seed:       {DEFAULT_SPLIT_SEED}")
     print(f"Sampling Seed:            {args.seed}")

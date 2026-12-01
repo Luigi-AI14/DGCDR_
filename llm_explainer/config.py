@@ -113,6 +113,7 @@ DEFAULT_SETTINGS = {
     "ollama_url": "http://localhost:11434",
     "prompts_dir": os.path.join(BASE_DIR, "saved_prompts"),
     "save_prompts": False,
+    "allow_oversized_existing_cohorts": True,
     "output_dir": os.path.join(BASE_DIR, EXPLANATIONS_ROOT),
     "prompt_version": "v3",
     "generation_mode": "few-shot",
